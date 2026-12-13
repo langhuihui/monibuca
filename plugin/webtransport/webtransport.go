@@ -372,6 +372,9 @@ func (s *Session) acceptStream(ctx context.Context) (*quic.Stream, error) {
 	if err != nil {
 		stream.CancelRead(0)
 		stream.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	return stream, nil
