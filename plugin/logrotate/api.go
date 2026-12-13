@@ -31,7 +31,12 @@ func (h *LogRotatePlugin) List(context.Context, *emptypb.Empty) (*pb.ResponseFil
 }
 
 func (h *LogRotatePlugin) Get(_ context.Context, req *pb.RequestFileInfo) (res *pb.ResponseOpen, err error) {
-	file, err1 := os.Open(filepath.Join(h.Path, req.FileName))
+	root, err := os.OpenRoot(h.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	file, err1 := root.Open(req.FileName)
 	if err1 == nil {
 		defer file.Close()
 		res = &pb.ResponseOpen{}
