@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/quic-go/qpack"
 	"github.com/quic-go/quic-go"
@@ -338,15 +339,45 @@ func (s *Session) SendMessage(msg []byte) error {
 // AcceptStream accepts an incoming (that is, client-initated) bidirectional stream, blocking if necessary until one is available. Supply your own context, or use the WebTransport
 // session's Context() so that ending the WebTransport session automatically cancels this call.
 func (s *Session) AcceptStream() (*quic.Stream, error) {
-	stream, err := s.Session.AcceptStream(s.context)
+	return s.acceptStream(s.context)
+}
+
+func (s *Session) acceptStream(ctx context.Context) (*quic.Stream, error) {
+	stream, err := s.Session.AcceptStream(ctx)
 	if err != nil {
 		return nil, err
 	}
-
-	streamFrame := h3.Frame{}
-	err = streamFrame.Read(stream)
-
-	return stream, err
+	stop := context.AfterFunc(ctx, func() { stream.CancelRead(0) })
+	defer stop()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err = stream.SetReadDeadline(deadline); err != nil {
+			stream.CancelRead(0)
+			stream.Close()
+			return nil, err
+		}
+		defer stream.SetReadDeadline(time.Time{})
+	}
+	reader := quicvarint.NewReader(stream)
+	streamType, err := quicvarint.Read(reader)
+	if err == nil && streamType != h3.FRAME_WEBTRANSPORT_STREAM {
+		err = fmt.Errorf("invalid WebTransport stream type: %d", streamType)
+	}
+	var sessionID uint64
+	if err == nil {
+		sessionID, err = quicvarint.Read(reader)
+	}
+	if err == nil && sessionID != uint64(s.StreamID()) {
+		err = fmt.Errorf("invalid WebTransport session ID: %d", sessionID)
+	}
+	if err != nil {
+		stream.CancelRead(0)
+		stream.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	return stream, nil
 }
 
 // AcceptStream accepts an incoming (that is, client-initated) unidirectional stream, blocking if necessary until one is available. Supply your own context, or use the WebTransport

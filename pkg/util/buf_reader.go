@@ -183,7 +183,23 @@ func (r *BufReader) ReadBE32(n int) (num uint32, err error) {
 }
 
 func (r *BufReader) Skip(n int) (err error) {
-	return r.ReadRange(n, nil)
+	return r.consume(n, nil)
+}
+
+func (r *BufReader) consume(n int, yield func([]byte)) error {
+	for n > 0 {
+		r.recycleFront()
+		if r.buf.Length == 0 {
+			if err := r.feedData(); err != nil {
+				return err
+			}
+			continue
+		}
+		size := min(n, r.buf.Length)
+		r.buf.RangeN(size, yield)
+		n -= size
+	}
+	return nil
 }
 
 func (r *BufReader) ReadRange(n int, yield func([]byte)) (err error) {
@@ -208,7 +224,7 @@ func (r *BufReader) Read(to []byte) (n int, err error) {
 
 func (r *BufReader) ReadNto(n int, to []byte) (err error) {
 	l := 0
-	return r.ReadRange(n, func(buf []byte) {
+	return r.consume(n, func(buf []byte) {
 		ll := len(buf)
 		copy(to[l:l+ll], buf)
 		l += ll

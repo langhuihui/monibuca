@@ -2,7 +2,9 @@ package flv
 
 import (
 	"errors"
+	"fmt"
 	"io"
+	"time"
 
 	"github.com/langhuihui/gomem"
 	"m7s.live/v5"
@@ -13,6 +15,8 @@ import (
 
 type Puller struct {
 	m7s.HTTPFilePuller
+	MaxTagSize     int
+	TagReadTimeout time.Duration
 }
 
 func (p *Puller) Run() (err error) {
@@ -21,6 +25,7 @@ func (p *Puller) Run() (err error) {
 	pullJob.GoToStepConst(pkg.StepParsing)
 
 	reader := util.NewBufReader(p.ReadCloser)
+	defer reader.Recycle()
 	publisher := p.PullJob.Publisher
 	if publisher == nil {
 		io.Copy(io.Discard, p.ReadCloser)
@@ -29,6 +34,9 @@ func (p *Puller) Run() (err error) {
 	var hasAudio, hasVideo bool
 	var absTS uint32
 	var head gomem.Memory
+	if err = p.setReadDeadline(); err != nil {
+		return err
+	}
 	head, err = reader.ReadBytes(13)
 	if err == nil {
 		var flvHead [3]byte
@@ -57,10 +65,20 @@ func (p *Puller) Run() (err error) {
 	// Move to streaming step
 	pullJob.GoToStepConst(pkg.StepStreaming)
 
-	for offsetTs := absTS; err == nil; _, err = reader.ReadBE(4) {
+	firstTag := true
+	for offsetTs := absTS; err == nil; {
 		if p.IsStopped() {
 			return p.StopReason()
 		}
+		if err = p.setReadDeadline(); err != nil {
+			return err
+		}
+		if !firstTag {
+			if _, err = reader.ReadBE(4); err != nil {
+				return err
+			}
+		}
+		firstTag = false
 		t, err := reader.ReadByte()
 		if err != nil {
 			return err
@@ -68,6 +86,9 @@ func (p *Puller) Run() (err error) {
 		dataSize, err := reader.ReadBE32(3)
 		if err != nil {
 			return err
+		}
+		if p.MaxTagSize > 0 && int(dataSize) > p.MaxTagSize {
+			return fmt.Errorf("flv tag size %d exceeds limit %d", dataSize, p.MaxTagSize)
 		}
 		timestamp, err := reader.ReadBE32(3)
 		if err != nil {
@@ -100,7 +121,9 @@ func (p *Puller) Run() (err error) {
 					return err
 				}
 			} else {
-				reader.Skip(ds)
+				if err = reader.Skip(ds); err != nil {
+					return err
+				}
 			}
 		case FLV_TAG_TYPE_VIDEO:
 			if publisher.PubVideo {
@@ -114,7 +137,9 @@ func (p *Puller) Run() (err error) {
 					return err
 				}
 			} else {
-				reader.Skip(ds)
+				if err = reader.Skip(ds); err != nil {
+					return err
+				}
 			}
 		case FLV_TAG_TYPE_SCRIPT:
 			var amf rtmp.AMF = allocator.Borrow(ds)
@@ -132,7 +157,22 @@ func (p *Puller) Run() (err error) {
 				return err
 			}
 			publisher.Info("script", name, metaData)
+		default:
+			if err = reader.Skip(ds); err != nil {
+				return err
+			}
 		}
 	}
 	return
+}
+
+func (p *Puller) setReadDeadline() error {
+	if p.TagReadTimeout <= 0 {
+		return nil
+	}
+	reader, ok := p.ReadCloser.(interface{ SetReadDeadline(time.Time) error })
+	if !ok {
+		return errors.New("flv reader does not support read deadlines")
+	}
+	return reader.SetReadDeadline(time.Now().Add(p.TagReadTimeout))
 }

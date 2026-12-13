@@ -1,12 +1,14 @@
 package webtransport
 
 import (
+	"context"
 	"embed"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"m7s.live/v5"
 	"m7s.live/v5/pkg/config"
@@ -17,6 +19,13 @@ var (
 	//go:embed web
 	web embed.FS
 	_   = m7s.InstallPlugin[WebTransportPlugin](m7s.PluginMeta{})
+
+	pushSlots = make(chan struct{}, 128)
+)
+
+const (
+	maxPushTagSize  = 1 << 20
+	pushReadTimeout = 30 * time.Second
 )
 
 type WebTransportPlugin struct {
@@ -122,16 +131,31 @@ func (p *WebTransportPlugin) handlePush(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "Not a WebTransport session", http.StatusBadRequest)
 		return
 	}
+	select {
+	case pushSlots <- struct{}{}:
+		defer func() { <-pushSlots }()
+	default:
+		session.RejectSession(http.StatusServiceUnavailable)
+		return
+	}
 	// Accept the WebTransport session
 	session.AcceptSession()
 	defer session.CloseSession()
-	stream, err := session.AcceptStream()
+	ctx, cancel := context.WithTimeout(session.Context(), pushReadTimeout)
+	stream, err := session.acceptStream(ctx)
+	cancel()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	defer stream.Close()
+	defer stream.CancelRead(0)
+	stopCancellation := context.AfterFunc(session.Context(), func() { stream.CancelRead(0) })
+	defer stopCancellation()
 	var flvPuller flv.Puller
 	flvPuller.ReadCloser = stream
+	flvPuller.MaxTagSize = maxPushTagSize
+	flvPuller.TagReadTimeout = pushReadTimeout
+	flvPuller.OnStop(func() { stream.CancelRead(0) })
 	var pubConf = p.GetCommonConf().Publish
 	job := flvPuller.GetPullJob().Init(&flvPuller, &p.Plugin, streamPath, config.Pull{}, &pubConf)
 	p.AddTask(job)
