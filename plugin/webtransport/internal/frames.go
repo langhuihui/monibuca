@@ -1,6 +1,7 @@
 package h3
 
 import (
+	"fmt"
 	"io"
 
 	"github.com/quic-go/quic-go/quicvarint"
@@ -16,6 +17,15 @@ const (
 	FRAME_GOAWAY              = 0x07
 	FRAME_MAX_PUSH_ID         = 0x0D
 	FRAME_WEBTRANSPORT_STREAM = 0x41
+)
+
+// Frame payload limits, checked before allocating the payload buffer.
+const (
+	// MaxFrameSize bounds the payload of frames other than SETTINGS,
+	// matching net/http's DefaultMaxHeaderBytes limit for request headers.
+	MaxFrameSize = 1 << 20
+	// maxSettingsFrameSize is the SETTINGS payload limit also enforced by SettingsMap.FromFrame.
+	maxSettingsFrameSize = 8 * (1 << 10)
 )
 
 // HTTP/3 frame
@@ -48,8 +58,15 @@ func (f *Frame) Read(r io.Reader) error {
 		return nil
 	default:
 		f.Length = l
+		limit := uint64(MaxFrameSize)
+		if t == FRAME_SETTINGS {
+			limit = maxSettingsFrameSize
+		}
+		if l > limit {
+			return fmt.Errorf("frame payload too large: %d bytes (max: %d)", l, limit)
+		}
 		f.Data = make([]byte, l)
-		_, err := r.Read(f.Data)
+		_, err = io.ReadFull(r, f.Data)
 		return err
 	}
 }

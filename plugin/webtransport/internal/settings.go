@@ -28,7 +28,7 @@ type SettingID uint64
 type SettingsMap map[SettingID]uint64
 
 func (s *SettingsMap) FromFrame(f Frame) error {
-	if f.Length > 8*(1<<10) {
+	if f.Length > maxSettingsFrameSize {
 		return fmt.Errorf("unexpected size for SETTINGS frame: %d", f.Length)
 	}
 
