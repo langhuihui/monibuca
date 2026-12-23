@@ -1,6 +1,7 @@
 package rtmp
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"reflect"
@@ -68,6 +69,13 @@ type IAMF interface {
 
 type EcmaArray map[string]any
 
+// maxAMFDepth is how deep objects and arrays may be nested. AMF comes from the
+// client, and decoding it recursively without a limit overflows the stack, which
+// Go can't recover from.
+const maxAMFDepth = 64
+
+var errAMFTooDeep = errors.New("amf nesting too deep")
+
 type AMF util.Buffer
 
 func ReadAMF[T string | float64 | bool | map[string]any](amf *AMF) (result T) {
@@ -111,11 +119,11 @@ func (amf *AMF) readKey() (string, error) {
 	return string(buf.ReadN(l)), nil
 }
 
-func (amf *AMF) readProperty(m map[string]any) (obj map[string]any, err error) {
+func (amf *AMF) readProperty(m map[string]any, depth int) (obj map[string]any, err error) {
 	var k string
 	var v any
 	if k, err = amf.readKey(); err == nil {
-		if v, err = amf.Unmarshal(); k == "" && v == ObjectEnd {
+		if v, err = amf.unmarshal(depth); k == "" && v == ObjectEnd {
 			obj = m
 		} else if err == nil {
 			m[k] = v
@@ -125,6 +133,13 @@ func (amf *AMF) readProperty(m map[string]any) (obj map[string]any, err error) {
 }
 
 func (amf *AMF) Unmarshal() (obj any, err error) {
+	return amf.unmarshal(0)
+}
+
+func (amf *AMF) unmarshal(depth int) (obj any, err error) {
+	if depth > maxAMFDepth {
+		return nil, errAMFTooDeep
+	}
 	buf := (*util.Buffer)(amf)
 	if !buf.CanRead() {
 		return nil, io.ErrUnexpectedEOF
@@ -149,7 +164,7 @@ func (amf *AMF) Unmarshal() (obj any, err error) {
 		obj, err = amf.readKey()
 	case AMF0_OBJECT:
 		var result map[string]any
-		for m := make(map[string]any); err == nil && result == nil; result, err = amf.readProperty(m) {
+		for m := make(map[string]any); err == nil && result == nil; result, err = amf.readProperty(m, depth+1) {
 		}
 		obj = result
 	case AMF0_NULL:
@@ -159,7 +174,7 @@ func (amf *AMF) Unmarshal() (obj any, err error) {
 	case AMF0_ECMA_ARRAY:
 		_ = buf.ReadUint32() // size
 		var result map[string]any
-		for m := make(map[string]any); err == nil && result == nil; result, err = amf.readProperty(m) {
+		for m := make(map[string]any); err == nil && result == nil; result, err = amf.readProperty(m, depth+1) {
 		}
 		obj = EcmaArray(result)
 	case AMF0_END_OBJECT:
@@ -168,7 +183,7 @@ func (amf *AMF) Unmarshal() (obj any, err error) {
 		size := buf.ReadUint32()
 		var list []any
 		for i := uint32(0); i < size; i++ {
-			v, err := amf.Unmarshal()
+			v, err := amf.unmarshal(depth + 1)
 			if err != nil {
 				return nil, err
 			}
