@@ -57,6 +57,13 @@ func (amf *AMF3) readString() (string, error) {
 	return ret, nil
 }
 func (amf *AMF3) Unmarshal() (obj any, err error) {
+	return amf.unmarshal(0)
+}
+
+func (amf *AMF3) unmarshal(depth int) (obj any, err error) {
+	if depth > maxAMFDepth {
+		return nil, errAMFTooDeep
+	}
 	defer func() {
 		if e := recover(); e != nil {
 			err = errors.New("amf3 unmarshal error")
@@ -100,7 +107,7 @@ func (amf *AMF3) Unmarshal() (obj any, err error) {
 			if key == "" {
 				break
 			}
-			ret[key], err = amf.Unmarshal()
+			ret[key], err = amf.unmarshal(depth + 1)
 			if err != nil {
 				return nil, err
 			}
